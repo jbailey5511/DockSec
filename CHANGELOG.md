@@ -16,6 +16,14 @@ All notable changes to DockSec are documented in this file.
   while a suffixed build of a compromised release, such as `0.69.5+build1`, is
   still refused. There is no flag to skip the check: install a supported release.
 
+- **Compose secrets are now fully masked before the AI pass.** Redaction missed
+  some valid ways to write a Compose secret, so all or part of the value could
+  be sent to the LLM provider. It now masks the whole value when a comment
+  follows it, when it contains a `#`, when its key is quoted, and when it is a
+  list item with spaces, quoted or not. A `#` starts a comment only after
+  whitespace and outside quotes, as in YAML. References such as `${DB_PASSWORD}`
+  are still left alone. (#527)
+
 ### Fixed
 
 - **A Compose scan now finds the Docker socket however its path is written.** A
@@ -26,22 +34,11 @@ All notable changes to DockSec are documented in this file.
   are left out.** The Compose summary lists at most 6 ports, 10 environment keys
   and 4 volumes per service, and cut the rest without a note. (#531)
 
-- **The AI pass now knows which Compose service a finding belongs to.** Package
-  vulnerabilities and Dockerfile findings were sent to the model without their
-  service, and Dockerfile line numbers without their file. Only the file name is
-  sent, never its folder. `PROMPT_VERSION` is now 4. (#516)
-
 - **`docksec install-skill` no longer deletes your own text.** Updating the
   `## DockSec` section of `AGENTS.md`, `GEMINI.md` or
   `.github/copilot-instructions.md` also removed a `#` section after it, and
   replaced sections with a similar heading, such as `## DockSec exceptions`.
   (#553)
-
-- **DockSec no longer fails to start from a read-only working directory.** It
-  created a `results` folder in the current directory on every run, even with
-  `--output-dir`, so a scan in a container with the code mounted read-only
-  ended with "Read-only file system: '/work/results'". Reports are written to
-  `--output-dir`, `DOCKSEC_RESULTS_DIR` or `~/.docksec/results` as before.
 
 - **The comparison pages match current tool versions.** Each page shows the date and
   version it was checked against. Local edits, fix pull requests and verified
@@ -68,6 +65,92 @@ All notable changes to DockSec are documented in this file.
   They show only the first 50 findings (20 in the PDF), in the order of the
   scan, which Trivy sorts by package name. CRITICAL and known-exploited findings
   could be left out while less severe ones were listed. (#555)
+
+- **Compose findings in SARIF output no longer carry `security-severity:
+  "N/A"`.** Compose rules set `CVSS` to `N/A`, and that string was written into
+  the SARIF 2.1.0 report as the score. A `CVSS` value that is not a number
+  between 0.0 and 10.0 now falls back to the score for the finding's severity.
+  The Compose JSON output still shows `N/A`. (#547)
+
+- **The AI analysis now says when a compose service summary was cut short.** The
+  summary lists at most 6 ports, 10 environment keys and 4 volumes per service,
+  and a longer list looked complete to the model, so a Docker socket mounted as
+  the fifth volume could go unnoticed. Each truncated list now ends with a "not
+  listed" note giving the number of omitted items. Complete lists get no extra
+  text. (#532)
+
+- **`setup_external_tools` on Windows no longer picks a POSIX install directory
+  and prints a safer PATH command.** It could choose `<drive>:\usr\local\bin` if
+  that folder existed and was writable. It also printed a `setx PATH
+  "%PATH%;..."` hint, which can truncate PATH at 1024 characters and copy system
+  entries into the user PATH. The hint is now a
+  `[Environment]::SetEnvironmentVariable(...)` command that targets the `User`
+  scope. (#530)
+
+- **The autofix for `apt-get install` no longer edits text outside the `RUN`
+  instruction.** Comments, `ENV` and `LABEL` values and heredoc bodies were
+  previously open to modification, and `--no-install-recommends` on a
+  continuation line was added a second time. An unclosed heredoc is now reported
+  for review instead of being changed. (#539)
+
+- **Remediation now reads base images and Compose service names correctly.**
+  Base image pin suggestions previously mishandled `--platform` flags, build
+  arguments, registry ports and digest-pinned images. Compose targets also broke
+  when the path held a Windows drive letter or a colon in a directory name.
+  (#540)
+
+- **A Compose service that sets `cpus` is no longer reported by
+  `compose-no-resource-limits`.** The rule looked for `cpu_limit`, which is not
+  a Compose key, so a service with only `cpus` was reported as having no limits.
+  The rule now checks `cpus`, and the rule pages name the correct key.
+  `cpu_shares` is a weight, not a limit, so a service with only that is still
+  reported. (#546)
+
+- **A Compose service running as root with a group was treated as non-root.** A
+  `user` value such as `0:1000` or `root:staff` was compared as a whole, so
+  `chain-exposed-host-mount` was reported as HIGH instead of CRITICAL and
+  `chain-shared-volume-escalation` was missed. DockSec now looks only at the
+  part before the colon. `1000:0` is still treated as non-root. (#565)
+
+### Added
+
+- **`--audit-log <file>` writes an append-only audit log of each run.** Each
+  scan appends one NDJSON record with the UTC timestamp, DockSec version, scan
+  mode, targets, severity counts, score and `score_version`, applied waivers and
+  disabled rules, completeness status and exit code. With `--fix` it also
+  records the files edited and the findings count before and after. Failed scans
+  and `--fail-on` gate failures are recorded too. Records hold counts and
+  identifiers, not finding titles or file content, and strings are masked with
+  the existing redaction. A run that cannot write its audit record exits with
+  `3`. (#316)
+
+- **DockSec now flags three AI model serving risks in Dockerfiles.**
+  `dockerfile-ai-pickle-model` (MEDIUM) reports `COPY` and `ADD` of pickle-based
+  weight files such as `.pt`, `.pth`, `.pkl`, `.pickle`, `.joblib` and model
+  `.bin` files, and recommends safetensors.
+  `dockerfile-ai-unverified-model-download` (MEDIUM) reports build-time `RUN`
+  downloads from Hugging Face or model URLs with no full 40-character commit SHA
+  or checksum in the same layer. `dockerfile-ai-baked-credential` (HIGH) reports
+  literal `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`, `OPENAI_API_KEY` and
+  `ANTHROPIC_API_KEY` values in `ENV` or `ARG`, without duplicating Trivy or
+  Hadolint secret findings on the same lines. Each rule has a remediation entry
+  and a page under `docs/rules/`, and insecure and hardened example Dockerfiles
+  were added under `examples/dockerfile/`. (#333)
+
+## 2026.12.29.1
+
+### Fixed
+
+- **The AI pass now knows which Compose service a finding belongs to.** Package
+  vulnerabilities and Dockerfile findings were sent to the model without their
+  service, and Dockerfile line numbers without their file. Only the file name is
+  sent, never its folder. `PROMPT_VERSION` is now 4. (#516)
+
+- **DockSec no longer fails to start from a read-only working directory.** It
+  created a `results` folder in the current directory on every run, even with
+  `--output-dir`, so a scan in a container with the code mounted read-only
+  ended with "Read-only file system: '/work/results'". Reports are written to
+  `--output-dir`, `DOCKSEC_RESULTS_DIR` or `~/.docksec/results` as before.
 
 ## 2026.12.29
 
